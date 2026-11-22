@@ -12,8 +12,9 @@
  *   { "title": "Your game is starting", "body": "Tap to join now.", "url": "https://...", "tag": "game:abc" }
  */
 
-// Links in a notification may open on this site, or on these company hosts. Anything else opens '/'.
-var CP_ALLOWED_HOST_SUFFIXES = ['.corporatetambola.com'];
+// Links in a notification may open on this site, or on these exact company hosts (the same list the service
+// accepts). Anything else opens '/'. Add a host here only when it is also in ALLOWED_ORIGINS_EXTRA on the service.
+var CP_ALLOWED_HOSTS = ['home', 'console', 'housie', 'luck', 'bingo'].map(function (s) { return s + '.corporatetambola.com'; });
 
 self.addEventListener('push', function (event) {
   var data = {};
@@ -40,7 +41,7 @@ self.addEventListener('notificationclick', function (event) {
   try {
     var u = new URL(event.notification.data && event.notification.data.url, self.location.origin);
     var sameSite = u.origin === self.location.origin;
-    var company = u.protocol === 'https:' && CP_ALLOWED_HOST_SUFFIXES.some(function (s) { return u.hostname.endsWith(s); });
+    var company = u.protocol === 'https:' && u.port === '' && CP_ALLOWED_HOSTS.indexOf(u.hostname) !== -1;
     if (sameSite || company) target = u.href;
   } catch (e) {}
   event.waitUntil(

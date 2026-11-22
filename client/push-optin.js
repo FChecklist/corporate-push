@@ -1,4 +1,4 @@
-/*! corporate-push client 0.1.0 | one file, same on every site | no libraries
+/*! corporate-push client 0.2.0 | one file, same on every site | no libraries
  *
  * Put this on a page:
  *   <link rel="stylesheet" href="/push-optin.css">
@@ -6,21 +6,22 @@
  *        data-push-api="https://REPLACE-WITH-PUSH-SERVICE-ADDRESS"
  *        data-push-site="game"            <!-- home | console | game -->
  *        data-push-game-id="abc123"       <!-- game links only -->
- *        data-push-expires-at="1764000000000"  <!-- optional, game links: when the game's data is deleted (epoch ms) -->
+ *        data-push-expires-at="1764000000000"  <!-- optional, game links: an EARLIER end than 24 hours (epoch ms). Never later: the service keeps game rows 24 hours at most -->
  *        data-push-sw="/sw.js"            <!-- optional: only used if the site has no service worker yet -->
- *        data-push-privacy="/privacy"     <!-- optional link to the privacy page -->
+ *        data-push-privacy="/privacy"     <!-- REQUIRED: link to the site's privacy page. Without it nothing is shown -->
  *        data-push-ended="false"></div>   <!-- "true" after the game: offers "Keep notifying me about new games" -->
  *   <script src="/push-optin.js" defer></script>
  *
  * Rules this file keeps:
  *   - The browser permission prompt is opened ONLY by a tap on the button. Never on page load.
  *   - We save only the browser's push address and keys, plus the site and game id.
- *   - "Stop notifications" is always shown once notifications are on.
+ *   - "Stop notifications" is ALWAYS shown next to the button, with no condition. It also clears anything saved
+ *     in this browser, and retries the server delete on the next page load if the server could not be reached.
  */
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
 
   // Exact wording decided by the owner and BOSS (SPEC.md). Do not change without a new decision.
   var TEXT = {
@@ -32,11 +33,12 @@
     iphone: 'On iPhone and iPad: Add to Home Screen first, then open this site from your Home Screen and tap the button.',
     iphoneOld: 'Notifications on iPhone and iPad need iOS 16.4 or newer.',
     privacy: 'We save only a browser address, not your name, e-mail or phone.',
+    carriers: 'Google, Apple, Mozilla or Microsoft carry the message to your browser. Game alerts are deleted with the game, within 24 hours. You can stop any time.',
     privacyLink: 'Privacy',
     on: 'Notifications are on. We will tell you when it starts.',
     onHome: 'Notifications are on. We will tell you about new games and offers.',
     off: 'Notifications are off.',
-    offNoServer: 'Notifications are off in this browser. We could not reach our server just now, so your saved address is removed the next time we try to reach it.',
+    offNoServer: 'Notifications are off in this browser. We could not reach our server just now, so we will try again the next time you open this site.',
     blocked: 'Notifications are blocked in your browser settings. Allow them there, then tap the button again.',
     dismissed: 'No problem. You can tap the button whenever you like.',
     failed: 'Sorry, that did not work. Please try again later.',
@@ -45,6 +47,7 @@
   };
 
   var FLAG_PREFIX = 'corporatePush.v1.';
+  var PENDING_KEY = 'corporatePush.v1pending'; // push addresses whose server delete failed: retried on the next page load
   var REQUEST_TIMEOUT_MS = 10000;
 
   function supports() {
@@ -72,6 +75,20 @@
     try {
       if (on) window.localStorage.setItem(FLAG_PREFIX + scope, '1');
       else window.localStorage.removeItem(FLAG_PREFIX + scope);
+    } catch (e) {}
+  }
+  function pendingGet() {
+    try {
+      var v = JSON.parse(window.localStorage.getItem(PENDING_KEY) || '[]');
+      return Array.isArray(v) ? v.filter(function (x) { return typeof x === 'string'; }).slice(0, 5) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  function pendingSet(list) {
+    try {
+      if (list.length) window.localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(0, 5)));
+      else window.localStorage.removeItem(PENDING_KEY);
     } catch (e) {}
   }
   function flagsClear() {
@@ -168,6 +185,8 @@
     if (!/^https:\/\//.test(cfg.api) && !/^http:\/\/localhost[:/]/.test(cfg.api + '/')) return null;
     if (cfg.site !== 'home' && cfg.site !== 'console' && cfg.site !== 'game') return null;
     if (cfg.site === 'game' && !/^[A-Za-z0-9_-]{1,128}$/.test(cfg.gameId)) return null;
+    // The privacy link is required: a button that collects a browser address must always sit next to the explanation.
+    if (!/^(\/(?!\/)|https:\/\/)/.test(cfg.privacy)) return null;
 
     var scope = cfg.site === 'game' ? 'game:' + cfg.gameId : cfg.site;
     var label = TEXT[cfg.site];
@@ -178,7 +197,7 @@
     enable.type = 'button';
     var stop = el('button', 'cp-optin__stop', TEXT.stop);
     stop.type = 'button';
-    stop.hidden = true;
+    stop.hidden = false; // never hidden (M4)
     var keep = el('button', 'cp-optin__btn cp-optin__keep', TEXT.keep);
     keep.type = 'button';
     keep.hidden = true;
@@ -187,13 +206,11 @@
     var status = el('p', 'cp-optin__status');
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    var privacy = el('p', 'cp-optin__privacy', TEXT.privacy + ' ');
-    if (/^(\/(?!\/)|https:\/\/)/.test(cfg.privacy)) {
-      var link = el('a', '', TEXT.privacyLink);
-      link.setAttribute('href', cfg.privacy);
-      link.setAttribute('rel', 'noopener');
-      privacy.appendChild(link);
-    }
+    var privacy = el('p', 'cp-optin__privacy', TEXT.privacy + ' ' + TEXT.carriers + ' ');
+    var link = el('a', '', TEXT.privacyLink);
+    link.setAttribute('href', cfg.privacy);
+    link.setAttribute('rel', 'noopener');
+    privacy.appendChild(link);
     box.appendChild(enable);
     box.appendChild(keep);
     box.appendChild(stop);
@@ -208,7 +225,7 @@
       enable.hidden = state === 'on' || state === 'kept';
       enable.disabled = state === 'busy' || state === 'ios-install';
       enable.setAttribute('aria-disabled', enable.disabled ? 'true' : 'false');
-      stop.hidden = state !== 'on' && state !== 'kept';
+      stop.hidden = false; // M4: always available, in every state, no condition
       keep.hidden = !(state === 'on' && cfg.ended && cfg.site === 'game');
     }
 
@@ -241,19 +258,34 @@
     }
 
     // ----- already on? (only if the browser still holds a subscription) -----
+    // Stop is shown in every state. "On" needs this scope's flag AND a live browser subscription. After
+    // "Keep notifying me" the game flag is cleared on purpose, so an ended game page also looks at the home flag.
     show('idle');
-    if (flagGet(scope) && Notification.permission === 'granted') {
+    retryPending();
+    if (Notification.permission === 'granted' && (flagGet(scope) || (cfg.site === 'game' && flagGet('home')))) {
       getRegistration(cfg.sw, false)
         .then(function (reg) { return reg.pushManager.getSubscription(); })
         .then(function (sub) {
-          if (sub) {
+          if (sub && flagGet(scope)) {
             show('on');
             say(cfg.site === 'home' ? TEXT.onHome : TEXT.on);
-          } else {
+          } else if (sub && cfg.site === 'game' && cfg.ended && flagGet('home')) {
+            show('kept');
+            say(TEXT.kept);
+          } else if (!sub) {
             flagSet(scope, false);
           }
         })
         .catch(function () {});
+    }
+
+    // A "Stop" whose server call failed is tried again here, silently, on the next page load.
+    function retryPending() {
+      pendingGet().forEach(function (endpoint) {
+        api(cfg.api, '/unsubscribe', { body: { endpoint: endpoint } }).then(function () {
+          pendingSet(pendingGet().filter(function (e) { return e !== endpoint; }));
+        }, function () {});
+      });
     }
 
     // ----- the tap that turns it on -----
@@ -320,24 +352,32 @@
       return api(cfg.api, '/subscribe', { body: body });
     }
 
-    // ----- Stop notifications: deletes our copy, then removes the browser's -----
+    // ----- Stop notifications: always available, no condition -----
+    // Deletes our copy (every scope of this browser address), then removes the browser's own subscription,
+    // then clears what this page remembers. With no subscription there is nothing to tell the server, and it still works.
+    // If the server cannot be reached the address is remembered here and the delete is retried on the next page load.
     stop.addEventListener('click', function () {
       stop.disabled = true;
       say('');
-      getRegistration(cfg.sw, false)
+      var serverFailed = false;
+      var registrationStep = navigator.serviceWorker ? getRegistration(cfg.sw, false) : Promise.reject(new Error('none'));
+      registrationStep
         .then(function (reg) { return reg.pushManager.getSubscription(); })
         .then(function (sub) {
-          if (!sub) return { serverFailed: false };
+          if (!sub) return null;
           return api(cfg.api, '/unsubscribe', { body: { endpoint: sub.endpoint } })
-            .then(function () { return { serverFailed: false }; }, function () { return { serverFailed: true }; })
-            .then(function (r) { return sub.unsubscribe().catch(function () {}).then(function () { return r; }); });
+            .then(function () {}, function () {
+              serverFailed = true;
+              pendingSet(pendingGet().concat([sub.endpoint]));
+            })
+            .then(function () { return sub.unsubscribe().catch(function () {}); });
         })
-        .catch(function () { return { serverFailed: false }; })
-        .then(function (r) {
+        .catch(function () {})
+        .then(function () {
           flagsClear();
           stop.disabled = false;
           show('idle');
-          say(r.serverFailed ? TEXT.offNoServer : TEXT.off);
+          say(serverFailed ? TEXT.offNoServer : TEXT.off);
         });
     });
 

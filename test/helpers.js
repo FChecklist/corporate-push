@@ -14,7 +14,7 @@ export const GOOD_ORIGIN = 'https://home.corporatetambola.com';
 export const GAME_ORIGIN = 'https://housie.corporatetambola.com';
 export const ADMIN_KEY = 'test-admin-key-0123456789-0123456789-abcdef'; // test only
 
-const migration = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
+const migrations = ['0001_init.sql', '0002_hardening.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8'));
 
 class Stmt {
   constructor(db, sql, args = []) {
@@ -39,7 +39,7 @@ class Stmt {
 
 export function makeDb() {
   const raw = new DatabaseSync(':memory:');
-  raw.exec(migration);
+  for (const m of migrations) raw.exec(m);
   return {
     raw,
     prepare: (sql) => new Stmt(raw, sql),
@@ -77,8 +77,30 @@ export async function makeBrowser(host = 'fcm.googleapis.com') {
   return { endpoint, keys: { p256dh, auth }, privateKey: kp.privateKey, publicRaw: p256dh, authSecret: auth };
 }
 
+// A look-alike of the Cloudflare rate-limit binding: counts per key, never resets (tests are short).
+export function makeLimiter(limit) {
+  const counts = new Map();
+  return {
+    async limit({ key }) {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { success: n <= limit };
+    },
+  };
+}
+
+// By default the three rate-limit bindings exist with generous limits. Pass `RATE_LIMIT_SUBSCRIBE: undefined`
+// (and so on) to test a deploy where a binding is missing.
 export async function makeEnv(extra = {}) {
-  return { DB: makeDb(), ...(await makeVapid()), PUSH_ADMIN_KEY: ADMIN_KEY, ...extra };
+  return {
+    DB: makeDb(),
+    ...(await makeVapid()),
+    PUSH_ADMIN_KEY: ADMIN_KEY,
+    RATE_LIMIT_PUBLIC: makeLimiter(100000),
+    RATE_LIMIT_SUBSCRIBE: makeLimiter(100000),
+    RATE_LIMIT_ADMIN: makeLimiter(100000),
+    ...extra,
+  };
 }
 
 // Fake push service: records requests, answers with a status chosen per address.

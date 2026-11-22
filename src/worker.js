@@ -5,7 +5,9 @@
 //   POST /unsubscribe    delete it again (allow-listed origins)
 //   POST /send           admin key: send to one scope, one page of up to 40 browsers at a time
 //   POST /purge          admin key: delete every row of one game (called when the game's data is deleted)
-//   scheduled (hourly)   delete dead (404/410) rows and game rows past their end time
+//   POST /extend         admin key: keep one game's rows longer (up to 14 days). The public cannot do this.
+//   scheduled (hourly)   delete dead rows and game rows past their end time
+//   scheduled (daily)    delete stale rows (failing for 30 days, or no success for a year)
 
 import { sendWebPush, validVapidSubject } from './webpush.js';
 import {
@@ -19,6 +21,7 @@ import {
   createMemoryLimiter,
   fail,
   networkKey,
+  originMayUseScope,
   parseScope,
   readJsonBody,
   validateSubscriptionKeys,
@@ -30,6 +33,19 @@ import * as store from './store.js';
 const MAX_PAGE = 40;
 const TITLE_MAX = 80;
 const BODY_MAX = 200;
+const DAILY_CRON = '43 3 * * *'; // keep in step with wrangler.toml
+
+function capsFromEnv(env) {
+  return {
+    maxTotal: intEnv(env.MAX_ROWS_TOTAL, store.DEFAULT_MAX_ROWS_TOTAL),
+    maxScope: intEnv(env.MAX_ROWS_PER_SCOPE, store.DEFAULT_MAX_ROWS_PER_SCOPE),
+    maxNewPerDay: intEnv(env.MAX_NEW_ROWS_PER_DAY, store.DEFAULT_MAX_NEW_ROWS_PER_DAY),
+  };
+}
+
+async function sha256Hex(text) {
+  return store.sha256Hex(text);
+}
 
 const SECURITY_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -56,15 +72,27 @@ export function createWorker(deps = {}) {
   const pushFetch = deps.pushFetch ?? ((url, init) => fetch(url, init));
   const memoryLimiter = createMemoryLimiter();
 
+  const warned = new Set();
+  function warnOnce(what) {
+    if (warned.has(what)) return;
+    warned.add(what);
+    console.error(`push-worker: rate-limit binding missing: ${what}`); // names only, never data
+  }
+
+  // kind: 'public' | 'subscribe' | 'admin'. A missing binding is a deploy mistake.
+  //  - subscribe: fail closed (503). Nobody can add rows until the limiter is there. (M1)
+  //  - others: logged, and a small per-isolate limit is used, so withdrawal and the owner's send still work.
   async function rateLimit(request, env, kind) {
     const key = `${kind}:${networkKey(request.headers.get('CF-Connecting-IP'))}`;
-    const binding = kind === 'admin' ? env.RATE_LIMIT_ADMIN : env.RATE_LIMIT_PUBLIC;
+    const binding = kind === 'admin' ? env.RATE_LIMIT_ADMIN : kind === 'subscribe' ? env.RATE_LIMIT_SUBSCRIBE : env.RATE_LIMIT_PUBLIC;
     if (binding && typeof binding.limit === 'function') {
       const { success } = await binding.limit({ key });
       if (!success) throw fail(429);
       return;
     }
-    const limit = kind === 'admin' ? intEnv(env.RATE_LIMIT_ADMIN_PER_MIN, 30) : intEnv(env.RATE_LIMIT_PUBLIC_PER_MIN, 120);
+    warnOnce(kind);
+    if (kind === 'subscribe') throw fail(503);
+    const limit = kind === 'admin' ? 5 : 20;
     if (!memoryLimiter.hit(key, limit, 60_000, nowFn())) throw fail(429);
   }
 
@@ -81,11 +109,13 @@ export function createWorker(deps = {}) {
     }
 
     if (request.method !== 'POST') throw fail(405);
+    if (path === '/subscribe') await rateLimit(request, env, 'subscribe'); // before the body is read
     const body = await readJsonBody(request, MAX_PUBLIC_BODY);
 
     if (path === '/subscribe') {
       assertOnlyKeys(body, ['subscription', 'scope', 'expires_at']);
       const { site, scopeId } = parseScope(body.scope);
+      if (!originMayUseScope(origin, site)) throw fail(403);
       const sub = body.subscription;
       if (sub === null || typeof sub !== 'object' || Array.isArray(sub)) throw fail(400);
       assertOnlyKeys(sub, ['endpoint', 'keys', 'expirationTime']);
@@ -99,8 +129,9 @@ export function createWorker(deps = {}) {
       } else if (body.expires_at !== undefined) {
         throw fail(400);
       }
-      const r = await store.upsertSubscription(env.DB, { endpoint, p256dh, auth, site, scopeId, expiresAt }, now);
-      if (r.full) throw fail(400);
+      const r = await store.upsertSubscription(env.DB, { endpoint, p256dh, auth, site, scopeId, expiresAt }, now, capsFromEnv(env));
+      if (r.full === 'endpoint') throw fail(400);
+      if (r.full) throw fail(429); // table, scope or today's new-row cap is full
       return json(200, { ok: true }, cors); // same answer for new and repeat: idempotent
     }
 
@@ -133,6 +164,16 @@ export function createWorker(deps = {}) {
       if (site !== 'game') throw fail(400);
       const deleted = await store.deleteGameScope(env.DB, scopeId);
       return json(200, { ok: true, deleted });
+    }
+
+    if (url.pathname === '/extend') {
+      // The only way to keep a game's rows longer than 24 hours. Owner / admin only (M3).
+      assertOnlyKeys(body, ['scope', 'expires_at']);
+      const { site, scopeId } = parseScope(body.scope);
+      if (site !== 'game') throw fail(400);
+      if (!Number.isFinite(body.expires_at)) throw fail(400);
+      const r = await store.extendGameScope(env.DB, scopeId, body.expires_at, nowFn());
+      return json(200, { ok: true, changed: r.changed, expires_at: r.expiresAt });
     }
 
     // /send
@@ -171,18 +212,24 @@ export function createWorker(deps = {}) {
 
     const scope = body.scope;
     let campaign = null;
+    const rows = await store.selectPage(env.DB, { site, scopeId, afterId, limit }, now);
+    const nextAfterId = rows.length === limit ? rows[rows.length - 1].id : null;
     if (site === 'home') {
+      // The campaign remembers what it said and how far it got. A later page must be the same message and the exact
+      // next page, and each page can be sent only once. The 2-a-week check and the log row are one statement.
+      const contentHash = await sha256Hex(JSON.stringify([title, text, targetUrl.href]));
       if (afterId === 0) {
-        if ((await store.homeSendsThisWeek(env.DB, now)) >= store.HOME_MAX_PER_WEEK) throw fail(429);
-        campaign = await store.logSend(env.DB, scope, kind, now);
+        if (rows.length === 0) return json(200, { ok: true, sent: 0, gone: 0, failed: 0, campaign: null, next_after_id: null });
+        campaign = await store.startHomeCampaign(env.DB, { scope, kind, contentHash, nextAfterId }, now);
+        if (campaign === null) throw fail(429);
       } else {
-        // Next page of a send that already started: it must name that send.
-        if (!Number.isInteger(body.campaign) || !(await store.campaignExists(env.DB, body.campaign, scope, now))) throw fail(400);
+        if (!Number.isInteger(body.campaign)) throw fail(400);
+        const ok = await store.claimCampaignPage(env.DB, { id: body.campaign, scope, contentHash, afterId, nextAfterId }, now);
+        if (!ok) throw fail(400);
         campaign = body.campaign;
       }
     }
 
-    const rows = await store.selectPage(env.DB, { site, scopeId, afterId, limit }, now);
     const payload = JSON.stringify({ title, body: text, url: targetUrl.href, tag: scope });
     const vapid = { subject: env.VAPID_SUBJECT, publicKey: env.VAPID_PUBLIC, privateKey: env.VAPID_PRIVATE };
     const authCache = new Map();
@@ -204,13 +251,17 @@ export function createWorker(deps = {}) {
 
     const okIds = [];
     const goneIds = [];
+    const refusedIds = []; // 400 / 401 / 403: counted, and dropped after a few in a row. 5xx, 429, network: not counted.
     let failed = 0;
     results.forEach((r, i) => {
       if (r.status >= 200 && r.status < 300) okIds.push(rows[i].id);
       else if (r.status === 404 || r.status === 410) goneIds.push(rows[i].id);
-      else failed += 1;
+      else {
+        failed += 1;
+        if (r.status === 400 || r.status === 401 || r.status === 403) refusedIds.push(rows[i].id);
+      }
     });
-    await store.markResults(env.DB, { okIds, goneIds }, now);
+    await store.markResults(env.DB, { okIds, goneIds, refusedIds }, now);
 
     return json(200, {
       ok: true,
@@ -218,7 +269,7 @@ export function createWorker(deps = {}) {
       gone: goneIds.length,
       failed,
       campaign,
-      next_after_id: rows.length === limit ? rows[rows.length - 1].id : null,
+      next_after_id: nextAfterId,
     });
   }
 
@@ -228,7 +279,7 @@ export function createWorker(deps = {}) {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
-      if (path === '/send' || path === '/purge') return await handleAdmin(request, env, url);
+      if (path === '/send' || path === '/purge' || path === '/extend') return await handleAdmin(request, env, url);
 
       if (path !== '/vapid-public' && path !== '/subscribe' && path !== '/unsubscribe') throw fail(404);
 
@@ -244,16 +295,22 @@ export function createWorker(deps = {}) {
     } catch (err) {
       if (!(err instanceof HttpError)) console.error('push-worker error', err?.name || 'unknown'); // class name only, never data
       const origin = request.headers.get('Origin');
-      const cors = origin && allowedOrigin(origin, env) && path !== '/send' && path !== '/purge' ? corsHeaders(origin) : {};
+      const cors = origin && allowedOrigin(origin, env) && path !== '/send' && path !== '/purge' && path !== '/extend' ? corsHeaders(origin) : {};
       return errorResponse(err, cors);
     }
   }
 
-  async function scheduled(_event, env) {
+  // Hourly: dead and expired rows. Daily (event.cron = DAILY_CRON): stale rows. Called with no cron name: both.
+  async function scheduled(event, env) {
     try {
-      const r = await store.purge(env.DB, nowFn());
-      console.log(`push-worker purge: gone=${r.gone} expired=${r.expired}`); // counts only
-      return r;
+      const cron = event && event.cron;
+      const daily = !cron || cron === DAILY_CRON;
+      const hourly = !cron || cron !== DAILY_CRON;
+      const out = {};
+      if (hourly) Object.assign(out, await store.purge(env.DB, nowFn()));
+      if (daily) Object.assign(out, await store.purgeStale(env.DB, nowFn()));
+      console.log(`push-worker purge: ${Object.entries(out).map(([k, v]) => `${k}=${v}`).join(' ')}`); // counts only
+      return out;
     } catch (err) {
       console.error('push-worker purge failed', err?.name || 'unknown');
       throw err;

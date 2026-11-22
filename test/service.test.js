@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ADMIN_KEY, GAME_ORIGIN, GOOD_ORIGIN, HOUR, NOW,
-  adminHeaders, call, decryptForBrowser, makeApp, makeBrowser, makeEnv, sendBody, subscribeBody,
+  adminHeaders, call, decryptForBrowser, makeApp, makeBrowser, makeEnv, makeLimiter, sendBody, subscribeBody,
 } from './helpers.js';
 
-const ALLOWED_COLUMNS = ['id', 'endpoint_hash', 'endpoint', 'p256dh', 'auth', 'site', 'scope_id', 'created_at', 'last_ok_at', 'expires_at', 'status'];
+const ALLOWED_COLUMNS = ['id', 'endpoint_hash', 'endpoint', 'p256dh', 'auth', 'site', 'scope_id', 'created_at', 'last_ok_at', 'expires_at', 'status', 'fail_count'];
 
 // ---------- subscribe ----------
 
@@ -29,6 +29,7 @@ test('subscribe stores only the allowed columns, and no personal column exists',
   assert.equal(r.created_at, NOW);
   assert.equal(r.last_ok_at, null);
   assert.equal(r.status, 'active');
+  assert.equal(r.fail_count, 0);
   assert.equal(r.expires_at, NOW + 24 * HOUR, 'game rows default to 24 hours');
   // Nothing from the request (IP, origin, user agent) is in the stored row.
   const stored = JSON.stringify(r);
@@ -72,7 +73,7 @@ test('one browser can follow two scopes; each is its own row', async () => {
   assert.equal(env.DB.rows().length, 2);
 });
 
-test('game expiry from the page is accepted but clamped (1 hour to 14 days)', async () => {
+test('game expiry: a page may ask for an EARLIER end, never later than 24 hours (M3)', async () => {
   const env = await makeEnv();
   const app = makeApp();
   const make = async (id, expires_at) => {
@@ -80,11 +81,13 @@ test('game expiry from the page is accepted but clamped (1 hour to 14 days)', as
   };
   await make('soon', NOW + 5 * HOUR);
   await make('far', NOW + 400 * 24 * HOUR);
+  await make('threedays', NOW + 3 * 24 * HOUR);
   await make('past', NOW - HOUR);
   const byId = Object.fromEntries(env.DB.rows().map((r) => [r.scope_id, r.expires_at]));
   assert.equal(byId.soon, NOW + 5 * HOUR);
-  assert.equal(byId.far, NOW + 14 * 24 * HOUR);
-  assert.equal(byId.past, NOW + HOUR);
+  assert.equal(byId.far, NOW + 24 * HOUR, 'a year ahead is cut to 24 hours');
+  assert.equal(byId.threedays, NOW + 24 * HOUR);
+  assert.equal(byId.past, NOW + HOUR, 'never less than 1 hour');
 });
 
 test('no personal field is accepted (name, e-mail, phone, IP, cookie id), at any level', async () => {
@@ -265,16 +268,13 @@ test('body size limit: too big is refused, with and without a Content-Length', a
 });
 
 test('rate limit per network: too many calls from one network get 429, another network is fine', async () => {
-  const env = await makeEnv({ RATE_LIMIT_PUBLIC_PER_MIN: '5' });
+  const env = await makeEnv({ RATE_LIMIT_PUBLIC: makeLimiter(5) });
   const app = makeApp();
   const codes = [];
   for (let i = 0; i < 8; i++) codes.push((await call(app, env, 'GET', '/vapid-public', { origin: GOOD_ORIGIN, ip: '203.0.113.50' })).status);
   assert.deepEqual(codes, [200, 200, 200, 200, 200, 429, 429, 429]);
   const other = await call(app, env, 'GET', '/vapid-public', { origin: GOOD_ORIGIN, ip: '203.0.113.51' });
   assert.equal(other.status, 200);
-  app.state.now = NOW + 61_000; // the next minute
-  const later = await call(app, env, 'GET', '/vapid-public', { origin: GOOD_ORIGIN, ip: '203.0.113.50' });
-  assert.equal(later.status, 200);
 });
 
 test('rate limit uses the Cloudflare binding when present', async () => {
@@ -286,7 +286,7 @@ test('rate limit uses the Cloudflare binding when present', async () => {
 });
 
 test('IPv6 callers are limited per /64, not per address', async () => {
-  const env = await makeEnv({ RATE_LIMIT_PUBLIC_PER_MIN: '2' });
+  const env = await makeEnv({ RATE_LIMIT_PUBLIC: makeLimiter(2) });
   const app = makeApp();
   const codes = [];
   for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2:aaaa:bbbb:cccc:dddd', '2001:db8:1:2::ffff']) {

@@ -23,3 +23,11 @@
 
 ## Out of scope now
 Ad pixels (Meta, Google, LinkedIn) need their own consent choice and pixel ids from the owner. Not part of this.
+
+## Rules kept in code (0.2.0, after the audits)
+- Stored: only the push address, its two keys, site (home / console / game), game id, timestamps. Plus operational fields that are not about the person: `endpoint_hash`, `expires_at`, `status`, `fail_count`. No name, e-mail, phone, IP or cookie id.
+- Consent: only after the visitor taps the button AND allows the browser prompt. Never on page load. The permission request is the first action in the tap.
+- VAPID keys and the admin key are Worker secrets only. Never in code, config, tests, logs or chat.
+- Game rows end within 24 hours. Only the owner / admin route can extend (max 14 days).
+- "Stop notifications" is shown on every page that shows the opt-in, always, and retries if our server was unreachable.
+- Abuse limits: row caps (total, per scope, new per day), a stricter per-network limit on sign-ups that fails closed, push address must be https on a known push service, small request bodies, a daily clean-up of stale rows.

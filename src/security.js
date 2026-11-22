@@ -22,6 +22,7 @@ export const GENERIC = {
   413: 'Request too large',
   429: 'Too many requests',
   500: 'Something went wrong',
+  503: 'Service not ready',
 };
 
 export function fail(status) {
@@ -65,6 +66,20 @@ export function allowedOrigin(origin, env = {}) {
   return false;
 }
 
+// A site's own page may only save for its own kind of scope (L5). The home page saves "home", the console page saves
+// "console". Game sites save "game:<id>", and "home" for the "Keep notifying me about new games" tap.
+export function originMayUseScope(origin, site) {
+  let host;
+  try {
+    host = new URL(origin).hostname;
+  } catch {
+    return false;
+  }
+  if (host === 'home.corporatetambola.com') return site === 'home';
+  if (host === 'console.corporatetambola.com') return site === 'console';
+  return site === 'game' || site === 'home';
+}
+
 export function corsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
@@ -99,6 +114,9 @@ export function allowedPushEndpoint(endpoint) {
 export function networkKey(ip) {
   if (!ip || typeof ip !== 'string') return 'unknown';
   if (!ip.includes(':')) return ip;
+  // IPv4 written the IPv6 way (::ffff:1.2.3.4): limit it as the IPv4 address, not as one shared bucket.
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1];
   let [head, tail] = ip.toLowerCase().split('::');
   const h = head ? head.split(':') : [];
   const t = tail ? tail.split(':') : [];
@@ -106,8 +124,9 @@ export function networkKey(ip) {
   return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
-// Best-effort fallback used when the Cloudflare rate-limit binding is not configured.
-// The key (a network address) lives only in this isolate's memory and is never stored.
+// Conservative fallback, used ONLY for routes that may not fail closed (unsubscribe, public key, admin) when a
+// Cloudflare rate-limit binding is missing. It is per isolate, so it is not a real limit: the worker logs when it is used,
+// and uses small numbers. Subscribe never uses it (it answers 503). The key (a network address) lives only in memory.
 export function createMemoryLimiter() {
   const buckets = new Map();
   return {

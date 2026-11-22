@@ -73,7 +73,7 @@ test('make-vapid prints a usable key pair to the terminal and writes no file', (
 test('version files agree', () => {
   const pkg = JSON.parse(read('package.json'));
   const ver = JSON.parse(read('version.json'));
-  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.version, '0.2.0');
   assert.equal(ver.version, pkg.version);
   assert.match(read('CHANGELOG.md'), new RegExp(`\\b${pkg.version.replace(/\./g, '\\.')}\\b`));
 });
