@@ -5,9 +5,12 @@
   "description": "Notify-me web push service (Cloudflare Worker + D1)",
   "type": "module",
   "license": "UNLICENSED",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
-    "test": "node --test --no-warnings test/",
+    "test": "node --test --no-warnings \"test/*.test.js\"",
+    "test:browser": "node test/browser-check.mjs",
     "make-vapid": "node scripts/make-vapid.mjs"
   }
 }

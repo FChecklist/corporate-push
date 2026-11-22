@@ -3,7 +3,7 @@
 
 name = "corporate-push"
 main = "src/worker.js"
-compatibility_date = "2026-11-01"
+compatibility_date = "2025-09-01"
 workers_dev = false
 
 # Pick the public address when the owner decides it, for example:

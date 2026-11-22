@@ -136,6 +136,7 @@ export async function sendWebPush({ subscription, payload, vapid, ttl, urgency, 
       method: 'POST',
       headers,
       body,
+      redirect: 'manual', // a push service never redirects; never follow one
       signal: AbortSignal.timeout(7000),
     });
     // We never read the response body; it can echo the address.
