@@ -1,0 +1,41 @@
+# corporate-push: placeholders only. No real ids and no secrets belong in this file.
+# Nothing here deploys by itself: workers_dev is off and no route is set.
+
+name = "corporate-push"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+# Pick the public address when the owner decides it, for example:
+# routes = [{ pattern = "REPLACE_WITH_PUSH_HOSTNAME", custom_domain = true }]
+
+[triggers]
+# Hourly, so game rows are gone soon after their end time (owner rule: within 24 hours).
+crons = ["17 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "corporate-push"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Per-network limits. namespace_id is any number you choose, it is not a Cloudflare resource id.
+# If a binding is missing the code falls back to a smaller in-memory limit.
+[[ratelimits]]
+name = "RATE_LIMIT_PUBLIC"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "RATE_LIMIT_ADMIN"
+namespace_id = "1002"
+simple = { limit = 30, period = 60 }
+
+[vars]
+# Extra allowed hostnames (comma separated, no https://), for example other game sites.
+ALLOWED_ORIGINS_EXTRA = ""
+# Cloudflare Pages project names whose preview addresses (<hash>.<project>.pages.dev) may call us.
+PAGES_PROJECTS = ""
+
+# Secrets are NOT set here. Set them with `npx wrangler secret put <NAME>`:
+#   VAPID_PUBLIC, VAPID_PRIVATE, VAPID_SUBJECT, PUSH_ADMIN_KEY
