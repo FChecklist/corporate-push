@@ -95,6 +95,16 @@ export function corsHeaders(origin) {
 const PUSH_HOST_SUFFIXES = ['.push.services.mozilla.com', '.notify.windows.com', '.push.apple.com'];
 const PUSH_HOSTS = ['fcm.googleapis.com', 'push.services.mozilla.com', 'web.push.apple.com'];
 
+// One spelling per address. The URL parser drops tabs and line breaks and fixes the host case, so two spellings of
+// the same address cannot count as two rows or dodge Stop (audit 2, I1).
+export function canonicalEndpoint(endpoint) {
+  try {
+    return new URL(endpoint).href;
+  } catch {
+    return endpoint;
+  }
+}
+
 export function allowedPushEndpoint(endpoint) {
   if (typeof endpoint !== 'string' || endpoint.length < 20 || endpoint.length > 1024) return false;
   let u;
@@ -241,5 +251,5 @@ export async function validateSubscriptionKeys(subscription) {
   } catch {
     throw fail(400);
   }
-  return { endpoint, p256dh, auth };
+  return { endpoint: canonicalEndpoint(endpoint), p256dh, auth };
 }

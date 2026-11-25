@@ -1,6 +1,6 @@
 # corporate-push: KNOWLEDGE
 
-Version 0.2.0 (fixes from the two audits of 0.1.0). Not deployed yet. Spec and decisions: [SPEC.md](SPEC.md).
+Version 0.2.1 (fixes from the audits of 0.1.0 and 0.2.0). Not deployed yet. Spec and decisions: [SPEC.md](SPEC.md).
 
 ## What it is
 - A small Cloudflare Worker with a D1 database.
@@ -75,6 +75,7 @@ Answers are short and generic (`Invalid request`, `Not allowed`, ...). They neve
 ### Sending
 Only two kinds of message exist:
 - `game_begins` to `game:<id>` or `console`.
+  - **`console` is one shared scope.** Every console browser gets every console message, so the service accepts a console message only with the console home page as its link (`https://console.corporatetambola.com/`, no path, no query, no game id). Write the text generically ("Your game is starting"), never a game name or a join link. A message "for my game only" is not possible with this version (see SPEC.md, "Console").
 - `announcement` to `home`. At most 2 in any 7 days. The service refuses a third (429). The check and the log entry are one step, so two sends at the same moment cannot both pass. A home send remembers its message; a later page must carry the same message and be the exact next page (`after_id` = the last `next_after_id`), and a page can be sent only once (a retried page gets 400, never a repeat send).
 
 One call sends to at most 40 browsers (the Cloudflare free plan allows 50 outside calls per request). If there are more, the answer has `next_after_id`. Call again with it. For `home`, also pass back the `campaign` number from the first answer.
@@ -87,13 +88,15 @@ curl -s -X POST "$PUSH_URL/send" \
 
 Add `"dry_run": true` to only count the people who would get it. `url` must be on one of our own sites.
 
+If an answer has `"suspect_config": true`, a whole page of 5 or more people was refused by the push services. That points at our own setup (a wrong VAPID key pair or subject, for example), not at dead browsers, so nobody is counted against and nobody is deleted. Fix the setup before sending again.
+
 ## Secrets (never in code, never printed, never in chat)
 | Name | What |
 |---|---|
 | `VAPID_PUBLIC` | Public key (the browsers get it from `/vapid-public`) |
 | `VAPID_PRIVATE` | Private key |
 | `VAPID_SUBJECT` | Contact, `mailto:...` or `https://...` |
-| `PUSH_ADMIN_KEY` | At least 32 random characters. Shorter or missing = `/send` refuses everyone |
+| `PUSH_ADMIN_KEY` | 32 or more random characters, for example `openssl rand -hex 32`. Shorter or missing = every admin route refuses everyone. The service checks only the length, so make it random yourself |
 
 Make the key pair on your own computer: `node scripts/make-vapid.mjs`. It prints to that terminal only and writes no file. Then, for each value: `npx wrangler secret put <NAME>` and paste it when asked.
 
@@ -107,7 +110,7 @@ If `VAPID_PUBLIC` ever changes, every saved browser stops working and people mus
 
 ## Deploy (a person does this, after two independent audits of the exact commit)
 1. `npx wrangler d1 create corporate-push`. Put the id it prints into `wrangler.toml` (`database_id`).
-2. `npx wrangler d1 migrations apply corporate-push --remote` (applies 0001 and 0002)
+2. `npx wrangler d1 migrations apply corporate-push --remote` (applies 0001, 0002 and 0003; 0003 adds the row counters and two triggers, so check that it ran: `SELECT * FROM push_counter;` must show a `total` row)
 3. Make and set the four secrets (above).
 4. Set `ALLOWED_ORIGINS_EXTRA` and `PAGES_PROJECTS`, and the route / custom domain for the service.
 5. `npx wrangler deploy`
@@ -124,7 +127,7 @@ If `VAPID_PUBLIC` ever changes, every saved browser stops working and people mus
 1. Copy `client/push-optin.js` and `client/push-optin.css` unchanged. Add the block shown at the top of `push-optin.js`.
 2. Add the two handlers from `client/sw-push-snippet.js` to the site's existing service worker. Keep its other code as it is.
 3. Privacy page wording: "a browser address, not your name, e-mail or phone".
-4. When a game's data is deleted, call `POST /purge` for that game. After the game, set `data-push-ended="true"` (or fire the `corporatepush:game-ended` event on the block) so the page offers "Keep notifying me about new games".
+4. When a game's data is deleted, call `POST /purge` for that game. If a game starts more than 24 hours after people tap the button, call `POST /extend` for that game (up to 14 days) or the rows end before the game begins. After the game, set `data-push-ended="true"` (or fire the `corporatepush:game-ended` event on the block) so the page offers "Keep notifying me about new games".
 
 ## Behaviour to know
 - The browser prompt opens only after the tap. Never on page load.
@@ -133,8 +136,8 @@ If `VAPID_PUBLIC` ever changes, every saved browser stops working and people mus
 - A browser has one push address per site. Two games on the same game site share it. Each game is its own row.
 - One address can hold at most 10 rows (stops one browser filling the table).
 - Rate limits per network (Cloudflare `[[ratelimits]]` bindings, all three required): public routes 120 a minute, **sign-ups 20 a minute**, admin 30 a minute. IPv6 is counted per /64. A big office behind one address is why the public number is not small. If `RATE_LIMIT_SUBSCRIBE` is missing, `POST /subscribe` answers 503 and the worker logs it. If the other two are missing the worker logs it and uses 20 / 5 a minute per isolate. We do not store network addresses, so there is no "per network per hour" counter in the database.
-- Row caps (no network address needed): 20000 rows in total, 5000 per scope (home, console, each game), 5000 new rows per rolling 24 hours. When full, a new sign-up gets 429 and nothing is written. A browser that is already saved can still refresh. Change them with `MAX_ROWS_TOTAL`, `MAX_ROWS_PER_SCOPE`, `MAX_NEW_ROWS_PER_DAY` in `wrangler.toml`.
-- Why those numbers: the D1 free plan allows about 100,000 row writes a day (check the current figure before launch). One new row writes the row plus 4 index entries, so 5000 new rows a day is about 25,000 writes. The rest is left for sends, marks and the purge jobs, so a flood cannot use up the allowance and stop the purge (which would break the 24-hour rule). The price: a determined flooder can fill the daily cap and block real sign-ups until it frees up. That is a nuisance, not a data risk. If it ever happens, add Cloudflare Turnstile to the button (not built).
+- Row caps (no network address needed): 20000 rows in total, 5000 per scope (home, console, each game), 5000 new rows per UTC day. When full, a new sign-up gets 429 and nothing is written. A browser that is already saved can still refresh. Change them with `MAX_ROWS_TOTAL`, `MAX_ROWS_PER_SCOPE`, `MAX_NEW_ROWS_PER_DAY` in `wrangler.toml`.
+- Why those numbers: the D1 free plan allows about 100,000 row writes a day (check the current figure before launch). One new row writes the row, 4 index entries and 3 counter updates (about 8 writes), and deleting it about 7, so 5000 new rows a day that are all deleted again is about 75,000 writes. That is close to the limit, so lower `MAX_NEW_ROWS_PER_DAY` on the free plan, or use a paid plan. The rest is left for sends, marks and the purge jobs, so a flood cannot use up the allowance and stop the purge (which would break the 24-hour rule). The price: a determined flooder can fill the daily cap and block real sign-ups until it frees up. That is a nuisance, not a data risk. If it ever happens, add Cloudflare Turnstile to the button (not built).
 - Origin checks are a browser rule only. A script can send any `Origin`. The caps and limits above are the real defence. Each site may only save its own kind: home page = `home`, console = `console`, game sites = `game:<id>` and `home` (the Keep tap).
 - "Stop notifications" is on every page that shows the button, in every state, with no condition. It works even if the page forgot it had subscribed. If the server cannot be reached, the address is remembered in this browser and the delete is retried on the next page load. The privacy link is required: without `data-push-privacy` the block shows nothing.
 - Open for BOSS: a game can be sent to more than once (no one-send-per-game guard; it was not in the spec). Console has no cap either. CI runs `npm test` only (the real-browser check runs where Playwright is installed). Actions in CI are pinned by version tag, not by commit hash.

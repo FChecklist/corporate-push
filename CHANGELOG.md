@@ -2,6 +2,22 @@
 
 Plain notes, newest first.
 
+## 0.2.1 (25 Nov 2026)
+
+Fixes what the second audit found on 0.2.0. Still not deployed. No site uses it yet.
+
+- Fixed: a sign-up no longer reads the whole table to check the caps. The database now keeps its own row counts (a small `push_counter` table kept right by the database itself), so every check is a few quick lookups. A flood of sign-ups can no longer use up the daily read allowance. A test asks the database how each statement runs and fails if any scans the table.
+- Fixed: the console is one shared scope, so a console message may now only link to the console home page. A game link or join link in a console message is refused (400). Write console texts generically. Sending to one person only is not possible yet: BOSS / owner to decide (see SPEC.md).
+- Fixed: if a whole page of 5 or more people is refused by the push services, we now treat it as a setup problem (for example the wrong key pair). Nobody is counted against and nobody is deleted, and the answer says `suspect_config`.
+- Fixed: two spellings of the same push address (for example with a hidden tab character) are now one row, and Stop removes them all.
+- Fixed: tapping the button again after a game row has ended (but before the hourly clean-up) now gives a live row instead of a row that is about to be deleted. A tap while the row is still live still never extends it.
+- Fixed: the daily new-row cap now counts per UTC day (it was a rolling 24 hours). Same number, simpler to count.
+- Fixed: the page's list of "Stop" deletes to retry now keeps the newest five, not the oldest five.
+- Changed: the note under the button also says that new-game and offer alerts stay until you stop them.
+- Changed: the real-browser test no longer races (it waited for the wrong hidden button).
+- Docs: how to keep a game longer than 24 hours (`POST /extend`), a note on choosing a random admin key, and the write budget.
+- New: database migration `0003_counters.sql` (counter table, two triggers, drops one unused index). No new personal data.
+
 ## 0.2.0 (22 Nov 2026)
 
 Fixes everything the two independent audits found on 0.1.0. Still not deployed. No site uses it yet.

@@ -170,13 +170,32 @@ test('M2: a row refused 3 times in a row (400 / 401 / 403) is dropped; a success
   assert.ok(flaky);
 });
 
-test('M2: after the push service says 400 on every row, three sends and one purge empty a console scope', async () => {
+test('L2: a whole page refused (5 or more) is a setup problem: nobody is counted, and the answer says so', async () => {
   const env = await makeEnv();
-  const app = makeApp({ statusFor: () => 400 });
+  const app = makeApp({ statusFor: () => 403 });
   await seed(app, env, 'console', 5, CONSOLE_ORIGIN);
-  for (let i = 0; i < 3; i++) await send(app, env, 'console');
+  for (let i = 0; i < 4; i++) {
+    const out = await (await send(app, env, 'console')).json();
+    assert.equal(out.suspect_config, true);
+    assert.equal(out.failed, 5);
+  }
   await app.worker.scheduled({ cron: '17 * * * *' }, env);
-  assert.equal(env.DB.rows().length, 0);
+  assert.equal(env.DB.rows().length, 5, 'nobody was deleted');
+  assert.ok(env.DB.rows().every((r) => r.fail_count === 0 && r.status === 'active'));
+});
+
+test('L2: a page where only some are refused still counts the refused ones (they really are bad)', async () => {
+  const env = await makeEnv();
+  let bad = new Set();
+  const app = makeApp({ statusFor: (url) => (bad.has(url) ? 400 : 201) });
+  const people = await seed(app, env, 'console', 6, CONSOLE_ORIGIN);
+  bad = new Set(people.slice(0, 2).map((b) => b.endpoint));
+  for (let i = 0; i < 3; i++) {
+    const out = await (await send(app, env, 'console')).json();
+    assert.equal(out.suspect_config, undefined);
+  }
+  await app.worker.scheduled({ cron: '17 * * * *' }, env);
+  assert.equal(env.DB.rows().length, 4);
 });
 
 test('M2: 5xx, 429 and network errors are NOT counted (a push-service outage must not delete people)', async () => {

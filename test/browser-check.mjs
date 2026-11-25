@@ -157,7 +157,7 @@ for (const [site, text] of [['home', 'Yes, notify me about new games and offers'
 {
   const { page, requests, ctx } = await open(browser);
   await page.click('.cp-optin__btn');
-  await page.waitForSelector('.cp-optin__btn[hidden]', { state: 'attached' });
+  await page.waitForSelector('.cp-optin__btn:not(.cp-optin__keep)[hidden]', { state: 'attached' });
   await page.evaluate(() => Object.keys(localStorage).filter((k) => k.indexOf('corporatePush.v1.') === 0).forEach((k) => localStorage.removeItem(k)));
   await reload(page);
   await page.waitForSelector('.cp-optin__btn');
@@ -175,7 +175,7 @@ for (const [site, text] of [['home', 'Yes, notify me about new games and offers'
 {
   const { page, requests, ctx, net } = await open(browser);
   await page.click('.cp-optin__btn');
-  await page.waitForSelector('.cp-optin__btn[hidden]', { state: 'attached' });
+  await page.waitForSelector('.cp-optin__btn:not(.cp-optin__keep)[hidden]', { state: 'attached' });
   net.failUnsub = true;
   await page.click('.cp-optin__stop');
   await page.waitForFunction(() => /try again the next time you open/.test(document.querySelector('.cp-optin__status').textContent));

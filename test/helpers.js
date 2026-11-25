@@ -14,24 +14,29 @@ export const GOOD_ORIGIN = 'https://home.corporatetambola.com';
 export const GAME_ORIGIN = 'https://housie.corporatetambola.com';
 export const ADMIN_KEY = 'test-admin-key-0123456789-0123456789-abcdef'; // test only
 
-const migrations = ['0001_init.sql', '0002_hardening.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8'));
+const migrations = ['0001_init.sql', '0002_hardening.sql', '0003_counters.sql'].map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8'));
 
 class Stmt {
-  constructor(db, sql, args = []) {
+  constructor(db, sql, args = [], log = null) {
     this.db = db;
     this.sql = sql;
     this.args = args;
+    this.logTo = log;
   }
   bind(...args) {
-    return new Stmt(this.db, this.sql, args.map((a) => (a === undefined ? null : a)));
+    const bound = args.map((a) => (a === undefined ? null : a));
+    return new Stmt(this.db, this.sql, bound, this.logTo);
   }
   async first() {
+    this.logTo?.push({ sql: this.sql, args: this.args });
     return this.db.prepare(this.sql).get(...this.args) ?? null;
   }
   async all() {
+    this.logTo?.push({ sql: this.sql, args: this.args });
     return { results: this.db.prepare(this.sql).all(...this.args) };
   }
   async run() {
+    this.logTo?.push({ sql: this.sql, args: this.args });
     const r = this.db.prepare(this.sql).run(...this.args);
     return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
   }
@@ -42,7 +47,9 @@ export function makeDb() {
   for (const m of migrations) raw.exec(m);
   return {
     raw,
-    prepare: (sql) => new Stmt(raw, sql),
+    prepare(sql) {
+      return new Stmt(raw, sql, [], this.log);
+    },
     async batch(stmts) {
       raw.exec('BEGIN');
       try {
@@ -56,6 +63,9 @@ export function makeDb() {
       }
     },
     rows: () => raw.prepare('SELECT * FROM push_subscription ORDER BY id').all(),
+    counters: () => Object.fromEntries(raw.prepare('SELECT k, n FROM push_counter').all().map((r) => [r.k, r.n])),
+    // Every statement the service runs, with its arguments, so a test can ask SQLite how each one would be run.
+    log: [],
   };
 }
 
@@ -146,7 +156,8 @@ export const sendBody = (scope, extra = {}) => ({
   kind: scope === 'home' ? 'announcement' : 'game_begins',
   title: 'Your game is starting',
   body: 'Tap to join now.',
-  url: 'https://housie.corporatetambola.com/g/abc',
+  // console is one shared scope: its link is the console home page, never a game link
+  url: scope === 'console' ? 'https://console.corporatetambola.com/' : 'https://housie.corporatetambola.com/g/abc',
   ...extra,
 });
 

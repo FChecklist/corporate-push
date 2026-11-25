@@ -4,7 +4,7 @@ export const MAX_ROWS_PER_ENDPOINT = 10;
 // Abuse caps (H1). Each can be changed with a wrangler var; see KNOWLEDGE.md for the D1 write budget behind these numbers.
 export const DEFAULT_MAX_ROWS_TOTAL = 20000;
 export const DEFAULT_MAX_ROWS_PER_SCOPE = 5000;
-export const DEFAULT_MAX_NEW_ROWS_PER_DAY = 5000;
+export const DEFAULT_MAX_NEW_ROWS_PER_DAY = 5000; // per UTC day
 const DAY_MS = 24 * 3600 * 1000;
 export const DEFAULT_GAME_TTL_MS = DAY_MS; // owner rule: participant data gone within 24 hours
 export const MIN_GAME_TTL_MS = 3600 * 1000;
@@ -21,6 +21,10 @@ const WEEK_MS = 7 * DAY_MS;
 export async function sha256Hex(text) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function dayKey(nowMs) {
+  return new Date(nowMs).toISOString().slice(0, 10);
 }
 
 export function endpointHash({ endpoint, site, scopeId }) {
@@ -41,24 +45,29 @@ export async function upsertSubscription(db, { endpoint, p256dh, auth, site, sco
   const hash = await endpointHash({ endpoint, site, scopeId });
   const refresh = async () => {
     // Same browser, same scope: refresh keys, bring it back to active. Idempotent.
-    // The end time is NOT touched: asking again must never extend a game row (M3).
+    // A live end time is NOT touched: asking again must never extend a game row (M3).
+    // A row whose end time has already passed (waiting for the hourly clean-up) is a fresh tap, so it starts a new window.
     const r = await db
-      .prepare("UPDATE push_subscription SET p256dh = ?, auth = ?, status = 'active', fail_count = 0 WHERE endpoint_hash = ?")
-      .bind(p256dh, auth, hash)
+      .prepare(
+        "UPDATE push_subscription SET p256dh = ?, auth = ?, status = 'active', fail_count = 0, expires_at = CASE WHEN expires_at IS NOT NULL AND expires_at <= ? THEN ? ELSE expires_at END WHERE endpoint_hash = ?",
+      )
+      .bind(p256dh, auth, nowMs, expiresAt, hash)
       .run();
     return (r?.meta?.changes ?? 0) > 0;
   };
   if (await refresh()) return { created: false };
 
+  // Every check below is a lookup by key. None of them scans the table (audit 2, M1).
   const perEndpoint = await db.prepare('SELECT COUNT(*) AS n FROM push_subscription WHERE endpoint = ?').bind(endpoint).first();
   if (perEndpoint && perEndpoint.n >= MAX_ROWS_PER_ENDPOINT) return { created: false, full: 'endpoint' };
-  // Caps that need no network address (we never store one): total, per scope, new rows in the last 24 hours.
-  const total = await db.prepare('SELECT COUNT(*) AS n FROM push_subscription').first();
-  if (total && total.n >= maxTotal) return { created: false, full: 'total' };
-  const inScope = await db.prepare('SELECT COUNT(*) AS n FROM push_subscription WHERE site = ? AND scope_id IS ?').bind(site, scopeId).first();
-  if (inScope && inScope.n >= maxScope) return { created: false, full: 'scope' };
-  const today = await db.prepare('SELECT COUNT(*) AS n FROM push_subscription WHERE created_at > ?').bind(nowMs - DAY_MS).first();
-  if (today && today.n >= maxNewPerDay) return { created: false, full: 'daily' };
+  // Caps that need no network address (we never store one): total, per scope, new rows today (UTC day).
+  const kScope = `scope:${site}:${scopeId ?? ''}`;
+  const kDay = `day:${dayKey(nowMs)}`;
+  const counted = await db.prepare('SELECT k, n FROM push_counter WHERE k IN (?, ?, ?)').bind('total', kScope, kDay).all();
+  const n = Object.fromEntries((counted?.results ?? []).map((r) => [r.k, r.n]));
+  if ((n.total ?? 0) >= maxTotal) return { created: false, full: 'total' };
+  if ((n[kScope] ?? 0) >= maxScope) return { created: false, full: 'scope' };
+  if ((n[kDay] ?? 0) >= maxNewPerDay) return { created: false, full: 'daily' };
 
   // INSERT OR IGNORE: two taps at the same moment must not turn into a 500 (L2).
   const ins = await db
@@ -139,6 +148,7 @@ export async function purge(db, nowMs) {
   const gone = await db.prepare("DELETE FROM push_subscription WHERE status = 'gone'").run();
   const expired = await db.prepare('DELETE FROM push_subscription WHERE expires_at IS NOT NULL AND expires_at <= ?').bind(nowMs).run();
   await db.prepare('DELETE FROM push_send_log WHERE sent_at < ?').bind(nowMs - 30 * DAY_MS).run();
+  await db.prepare("DELETE FROM push_counter WHERE k LIKE 'day:%' AND k < ?").bind(`day:${dayKey(nowMs - 2 * DAY_MS)}`).run();
   return { gone: gone?.meta?.changes ?? 0, expired: expired?.meta?.changes ?? 0 };
 }
 

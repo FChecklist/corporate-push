@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
 
   // Exact wording decided by the owner and BOSS (SPEC.md). Do not change without a new decision.
   var TEXT = {
@@ -33,7 +33,7 @@
     iphone: 'On iPhone and iPad: Add to Home Screen first, then open this site from your Home Screen and tap the button.',
     iphoneOld: 'Notifications on iPhone and iPad need iOS 16.4 or newer.',
     privacy: 'We save only a browser address, not your name, e-mail or phone.',
-    carriers: 'Google, Apple, Mozilla or Microsoft carry the message to your browser. Game alerts are deleted with the game, within 24 hours. You can stop any time.',
+    carriers: 'Google, Apple, Mozilla or Microsoft carry the message to your browser. Game alerts are deleted with the game, within 24 hours. Alerts for new games and offers stay until you stop them. You can stop any time.',
     privacyLink: 'Privacy',
     on: 'Notifications are on. We will tell you when it starts.',
     onHome: 'Notifications are on. We will tell you about new games and offers.',
@@ -80,14 +80,14 @@
   function pendingGet() {
     try {
       var v = JSON.parse(window.localStorage.getItem(PENDING_KEY) || '[]');
-      return Array.isArray(v) ? v.filter(function (x) { return typeof x === 'string'; }).slice(0, 5) : [];
+      return Array.isArray(v) ? v.filter(function (x) { return typeof x === 'string'; }).slice(-5) : []; // keep the newest five
     } catch (e) {
       return [];
     }
   }
   function pendingSet(list) {
     try {
-      if (list.length) window.localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(0, 5)));
+      if (list.length) window.localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-5)));
       else window.localStorage.removeItem(PENDING_KEY);
     } catch (e) {}
   }

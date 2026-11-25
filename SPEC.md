@@ -31,3 +31,7 @@ Ad pixels (Meta, Google, LinkedIn) need their own consent choice and pixel ids f
 - Game rows end within 24 hours. Only the owner / admin route can extend (max 14 days).
 - "Stop notifications" is shown on every page that shows the opt-in, always, and retries if our server was unreachable.
 - Abuse limits: row caps (total, per scope, new per day), a stricter per-network limit on sign-ups that fails closed, push address must be https on a known push service, small request bodies, a daily clean-up of stale rows.
+
+## Console (0.2.1: safe default, BOSS / owner to confirm)
+- The console scope is one shared scope: every console browser gets every console message. The service therefore accepts a console message only with the console home page as its link, and the text must stay generic (no game name, no join link). Reason: a unique game link sent to every console visitor would hand a join link to strangers, and the wording "my game" would be false for all but one person.
+- Not built: sending to one person only. That needs a per-person key chosen by the console page (a random id, not an identity) and a new column. Decide before any console page ships; until then the console button promises less than its wording ("my game") suggests.

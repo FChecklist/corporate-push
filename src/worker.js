@@ -22,6 +22,7 @@ import {
   fail,
   networkKey,
   originMayUseScope,
+  canonicalEndpoint,
   parseScope,
   readJsonBody,
   validateSubscriptionKeys,
@@ -31,6 +32,7 @@ import * as store from './store.js';
 
 // Free plan allows 50 outside calls per request, so one /send page stays well below it.
 const MAX_PAGE = 40;
+const SUSPECT_PAGE_MIN = 5;
 const TITLE_MAX = 80;
 const BODY_MAX = 200;
 const DAILY_CRON = '43 3 * * *'; // keep in step with wrangler.toml
@@ -138,11 +140,12 @@ export function createWorker(deps = {}) {
     if (path === '/unsubscribe') {
       assertOnlyKeys(body, ['endpoint', 'scope']);
       if (typeof body.endpoint !== 'string' || body.endpoint.length > 1024) throw fail(400);
+      const endpoint = canonicalEndpoint(body.endpoint);
       if (body.scope === undefined) {
-        await store.deleteSubscription(env.DB, { endpoint: body.endpoint, all: true });
+        await store.deleteSubscription(env.DB, { endpoint, all: true });
       } else {
         const { site, scopeId } = parseScope(body.scope);
-        await store.deleteSubscription(env.DB, { endpoint: body.endpoint, site, scopeId });
+        await store.deleteSubscription(env.DB, { endpoint, site, scopeId });
       }
       return json(200, { ok: true }, cors); // never tells whether a row existed
     }
@@ -201,6 +204,10 @@ export function createWorker(deps = {}) {
       throw fail(400);
     }
     if (!allowedOrigin(targetUrl.origin, env)) throw fail(400);
+    // Console is ONE shared scope: every console browser gets every console message (audit 2, M2). So a console
+    // message may carry no game-specific link: the link is the console home page and nothing else. Keep the text
+    // generic too ("your game is starting"), never a game name or a join link.
+    if (site === 'console' && (targetUrl.pathname !== '/' || targetUrl.search !== '' || targetUrl.hash !== '' || targetUrl.username !== '')) throw fail(400);
 
     const limit = body.limit === undefined ? MAX_PAGE : body.limit;
     const afterId = body.after_id === undefined ? 0 : body.after_id;
@@ -261,7 +268,10 @@ export function createWorker(deps = {}) {
         if (r.status === 400 || r.status === 401 || r.status === 403) refusedIds.push(rows[i].id);
       }
     });
-    await store.markResults(env.DB, { okIds, goneIds, refusedIds }, now);
+    // L2: a whole page refused (5 or more people, every one 400 / 401 / 403) points at OUR setup (wrong VAPID pair,
+    // wrong subject), not at 5 dead browsers. Do not count it against anyone, and say so in the answer.
+    const suspectConfig = rows.length >= SUSPECT_PAGE_MIN && refusedIds.length === rows.length;
+    await store.markResults(env.DB, { okIds, goneIds, refusedIds: suspectConfig ? [] : refusedIds }, now);
 
     return json(200, {
       ok: true,
@@ -270,6 +280,7 @@ export function createWorker(deps = {}) {
       failed,
       campaign,
       next_after_id: nextAfterId,
+      ...(suspectConfig ? { suspect_config: true } : {}),
     });
   }
 

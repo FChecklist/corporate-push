@@ -1,6 +1,6 @@
 {
   "name": "corporate-push",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Notify-me web push service (Cloudflare Worker + D1)",
   "type": "module",
