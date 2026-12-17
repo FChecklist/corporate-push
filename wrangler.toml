@@ -1,0 +1,54 @@
+# corporate-push: placeholders only. No real ids and no secrets belong in this file.
+# Nothing here deploys by itself: workers_dev is off and no route is set.
+
+name = "corporate-push"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+
+# Pick the public address when the owner decides it, for example:
+# routes = [{ pattern = "REPLACE_WITH_PUSH_HOSTNAME", custom_domain = true }]
+
+[triggers]
+# Hourly: game rows are gone soon after their end time (owner rule: within 24 hours), dead rows are deleted.
+# Daily: stale rows. Keep the daily time in step with DAILY_CRON in src/worker.js.
+crons = ["17 * * * *", "43 3 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "corporate-push"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Per-network limits. namespace_id is any number you choose, it is not a Cloudflare resource id.
+# All three bindings are REQUIRED. If RATE_LIMIT_SUBSCRIBE is missing, POST /subscribe answers 503 (it fails closed).
+# If the other two are missing the worker logs it and uses a tiny per-isolate limit (20 public / 5 admin a minute).
+# A repo test checks that these three names are declared.
+[[ratelimits]]
+name = "RATE_LIMIT_PUBLIC"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }
+
+# New subscriptions only (POST /subscribe). Small on purpose: one network should not add rows quickly.
+# 20 a minute still lets a whole venue join (they arrive over minutes, not seconds).
+[[ratelimits]]
+name = "RATE_LIMIT_SUBSCRIBE"
+namespace_id = "1003"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "RATE_LIMIT_ADMIN"
+namespace_id = "1002"
+simple = { limit = 30, period = 60 }
+
+[vars]
+# Extra allowed hostnames (comma separated, no https://), for example other game sites.
+ALLOWED_ORIGINS_EXTRA = ""
+# Cloudflare Pages project names whose preview addresses (<hash>.<project>.pages.dev) may call us.
+PAGES_PROJECTS = ""
+# Row caps (a flood of fake subscriptions fills these and then gets 429). The defaults are in src/store.js:
+#   MAX_ROWS_TOTAL = 20000, MAX_ROWS_PER_SCOPE = 5000, MAX_NEW_ROWS_PER_DAY = 5000
+# Raise them here only after checking the D1 daily write allowance (see KNOWLEDGE.md).
+
+# Secrets are NOT set here. Set them with `npx wrangler secret put <NAME>`:
+#   VAPID_PUBLIC, VAPID_PRIVATE, VAPID_SUBJECT, PUSH_ADMIN_KEY
